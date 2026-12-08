@@ -63,11 +63,11 @@
     long: hash_table_insert_long, \
     float: hash_table_insert_float, \
     double: hash_table_insert_double, \
-    char*: hash_table_insert_string, \
-    default: hash_table_insert_int \
+    char*: hash_table_insert_string \
     )(key, value, table)
 
 typedef enum {SLOT_EMPTY, SLOT_OCCUPIED, SLOT_TOMB} slot_state;
+typedef enum {SLOT_FOUND, SLOT_NOT_FOUND, SLOT_FULL} find_result;
 
 typedef struct {
     size_t size;
@@ -78,29 +78,27 @@ typedef struct {
     slot_state *state;
 } hash_table;
 
-static int check_capacity(hash_table *table);
 
 int hash_table_init(hash_table *table);
 
-static size_t hash_function(const char *string, size_t capacity);
 
 int hash_table_insert_int(const char *key, int value, hash_table *table);
-int hash_table_insert_long(const char *key, int value, hash_table *table);
+int hash_table_insert_long(const char *key, long value, hash_table *table);
 int hash_table_insert_float(const char *key, float value, hash_table *table);
 int hash_table_insert_double(const char *key, double value, hash_table *table);
 int hash_table_insert_string(const char *key, char *value, hash_table *table);
 
-int *hash_table_get_int(const char *key, hash_table table);
-long *hash_table_get_long(const char *key, hash_table table);
-float *hash_table_get_float(const char *key, hash_table table);
-double *hash_table_get_double(const char *key, hash_table table);
-char **hash_table_get_string(const char *key, hash_table table);
+int *hash_table_get_int(const char *key, const hash_table *table);
+long *hash_table_get_long(const char *key, const hash_table *table);
+float *hash_table_get_float(const char *key, const hash_table *table);
+double *hash_table_get_double(const char *key, const hash_table *table);
+char **hash_table_get_string(const char *key, const hash_table *table);
 
-int hash_table_contain(char *key, hash_table table);
-int hash_table_size(hash_table table);
-
-int hash_table_delete(char *key, hash_table *table);
+int hash_table_contain(const char *key, const hash_table *table);
+size_t hash_table_size(const hash_table *table);
+int hash_table_delete(const char *key, hash_table *table);
 int hash_table_free(hash_table *table);
+
 
 #endif
 
@@ -110,13 +108,17 @@ int hash_table_free(hash_table *table);
 #include <errno.h>
 #include <stdio.h>
 
+static int check_capacity(hash_table *table);
+static size_t hash_function(const char *string, size_t capacity);
+static find_result find_slot(const char *key, const hash_table *table, size_t *index);
+
 int hash_table_init(hash_table *table) {
     table->size = 0;
     table->capacity = INIT_CAPACITY;
     table->tomb_number = 0;
-    table->key = calloc(table->capacity, sizeof(char*));
-    table->value = calloc(table->capacity, sizeof(void*));
-    table->state = calloc(table->capacity, sizeof(slot_state));
+    table->key = (char **)calloc(table->capacity, sizeof(char*));
+    table->value = (void **)calloc(table->capacity, sizeof(void*));
+    table->state = (slot_state *)calloc(table->capacity, sizeof(slot_state));
 
     if (!table->key || !table->value || !table->state) {
         free(table->key); free(table->value); free(table->state);
@@ -129,228 +131,239 @@ int hash_table_init(hash_table *table) {
 }
 
 int hash_table_insert_int(const char *key, int value, hash_table *table) {
-    check_capacity(table);
-    size_t index = hash_function(key, table->capacity);
-    if (table->state[index] == SLOT_EMPTY) {
-        table->key[index] = malloc(strlen(key) + 1);
-        strcpy(table->key[index], key);
+    if (check_capacity(table)) {
+        fprintf(stderr, "Function: hash_table_insert_int.\n"
+                        "Info: check_capacity error.\n");
+        return -1;
+    }
+
+    size_t index;
+    find_result result = find_slot(key, table, &index);
+    if (result == SLOT_FOUND) {
+        int *new_value = (int *)malloc(sizeof(int));
+        if (!new_value) {
+            fprintf(stderr, "Function: hash_table_insert_int.\n"
+                            "Info: malloc failed!\n");
+            return -2;
+        }
+        free(table->value[index]);
+        table->value[index] = new_value;
+        *(int *)table->value[index] = value;
+        return 0;
+    }
+    else if (result == SLOT_NOT_FOUND) {
+        table->key[index] = (char *)malloc(strlen(key) + 1);
         table->value[index] = malloc(sizeof(int));
         if (!table->key[index] || !table->value[index]) {
             free(table->key[index]); free(table->value[index]);
             fprintf(stderr, "Function: hash_table_insert_int.\n"
                             "info: Malloc failed!\n"
                             "errno = %d: %s\n", errno, strerror(errno));
-            return -1;
+            return -2;
         }
+
+        strcpy(table->key[index], key);
         *(int *)table->value[index] = value;
+        if (table->state[index] == SLOT_TOMB) {
+            table->tomb_number--;
+        }
         table->state[index] = SLOT_OCCUPIED;
         table->size++;
-    }
-    else if (table->state[index] == SLOT_OCCUPIED && !strcmp(table->key[index], key)) {
-        *(int *)table->value[index] = value;
+        return 0;
     }
     else {
-        index++;
-        while (table->state[index] != SLOT_EMPTY) {
-            index++;
-        }
-        if (table->state[index] == SLOT_EMPTY) {
-            table->key[index] = malloc(strlen(key) + 1);
-            strcpy(table->key[index], key);
-            table->value[index] = malloc(sizeof(int));
-            if (!table->key[index] || !table->value[index]) {
-                free(table->key[index]); free(table->value[index]);
-                fprintf(stderr, "Function: hash_table_insert_int.\n"
-                                "info: Malloc failed!\n"
-                                "errno = %d: %s\n", errno, strerror(errno));
-                return -1;
-            }
-            *(int *)table->value[index] = value;
-            table->state[index] = SLOT_OCCUPIED;
-            table->size++;
-        }
+        fprintf(stderr, "Function: hash_table_insert_int."
+                        "Info: The hash table is already full.");
+        return -3;
     }
-    return 0;
 }
 
-int hash_table_insert_long(const char *key, int value, hash_table *table) {
-    check_capacity(table);
-    size_t index = hash_function(key, table->capacity);
-    if (table->state[index] == SLOT_EMPTY) {
-        table->key[index] = malloc(strlen(key) + 1);
-        strcpy(table->key[index], key);
+int hash_table_insert_long(const char *key, long value, hash_table *table) {
+    if (check_capacity(table)) {
+        fprintf(stderr, "Function: hash_table_insert_long.\n"
+                        "Info: check_capacity error.\n");
+        return -1;
+    }
+
+    size_t index;
+    find_result result = find_slot(key, table, &index);
+    if (result == SLOT_FOUND) {
+        long *new_value = (long *)malloc(sizeof(long));
+        if (!new_value) {
+            fprintf(stderr, "Function: hash_table_insert_int.\n"
+                            "Info: malloc failed!\n");
+            return -2;
+        }
+        free(table->value[index]);
+        table->value[index] = new_value;
+        *(long *)table->value[index] = value;
+        return 0;
+    }
+    else if (result == SLOT_NOT_FOUND) {
+        table->key[index] = (char *)malloc(strlen(key) + 1);
         table->value[index] = malloc(sizeof(long));
         if (!table->key[index] || !table->value[index]) {
             free(table->key[index]); free(table->value[index]);
             fprintf(stderr, "Function: hash_table_insert_long.\n"
                             "info: Malloc failed!\n"
                             "errno = %d: %s\n", errno, strerror(errno));
-            return -1;
+            return -2;
         }
+
+        strcpy(table->key[index], key);
         *(long *)table->value[index] = value;
+        if (table->state[index] == SLOT_TOMB) {
+            table->tomb_number--;
+        }
         table->state[index] = SLOT_OCCUPIED;
         table->size++;
-    }
-    else if (table->state[index] == SLOT_OCCUPIED && !strcmp(table->key[index], key)) {
-        *(long *)table->value[index] = value;
+        return 0;
     }
     else {
-        index++;
-        while (table->state[index] != SLOT_EMPTY) {
-            index++;
-        }
-        if (table->state == SLOT_EMPTY) {
-            table->key[index] = malloc(strlen(key) + 1);
-            strcpy(table->key[index], key);
-            table->value[index] = malloc(sizeof(long));
-            if (!table->key[index] || !table->value[index]) {
-                free(table->key[index]); free(table->value[index]);
-                fprintf(stderr, "Function: hash_table_insert_long.\n"
-                                "info: Malloc failed!\n"
-                                "errno = %d: %s\n", errno, strerror(errno));
-                return -1;
-            }
-            *(long *)table->value[index] = value;
-            table->state[index] = SLOT_OCCUPIED;
-            table->size++;
-        }
+        fprintf(stderr, "Function: hash_table_insert_long."
+                        "Info: The hash table is already full.");
+        return -3;
     }
-    return 0;
 }
+
 int hash_table_insert_float(const char *key, float value, hash_table *table) {
-    check_capacity(table);
-    size_t index = hash_function(key, table->capacity);
-    if (table->state[index] == SLOT_EMPTY) {
-        table->key[index] = malloc(strlen(key) + 1);
-        strcpy(table->key[index], key);
+    if (check_capacity(table)) {
+        fprintf(stderr, "Function: hash_table_insert_float.\n"
+                        "Info: check_capacity error.\n");
+        return -1;
+    }
+
+    size_t index;
+    find_result result = find_slot(key, table, &index);
+    if (result == SLOT_FOUND) {
+        float *new_value = (float *)malloc(sizeof(float));
+        if (!new_value) {
+            fprintf(stderr, "Function: hash_table_insert_float.\n"
+                            "Info: malloc failed!\n");
+            return -2;
+        }
+        free(table->value[index]);
+        table->value[index] = new_value;
+        *(float *)table->value[index] = value;
+        return 0;
+    }
+    else if (result == SLOT_NOT_FOUND) {
+        table->key[index] = (char *)malloc(strlen(key) + 1);
         table->value[index] = malloc(sizeof(float));
         if (!table->key[index] || !table->value[index]) {
             free(table->key[index]); free(table->value[index]);
             fprintf(stderr, "Function: hash_table_insert_float.\n"
                             "info: Malloc failed!\n"
                             "errno = %d: %s\n", errno, strerror(errno));
-            return -1;
+            return -2;
         }
+
+        strcpy(table->key[index], key);
         *(float *)table->value[index] = value;
+        if (table->state[index] == SLOT_TOMB) {
+            table->tomb_number--;
+        }
         table->state[index] = SLOT_OCCUPIED;
         table->size++;
-    }
-    else if (table->state[index] == SLOT_OCCUPIED && !strcmp(table->key[index], key)) {
-        *(float *)table->value[index] = value;
+        return 0;
     }
     else {
-        index++;
-        while (table->state[index] != SLOT_EMPTY) {
-            index++;
-        }
-        if (table->state[index] == SLOT_EMPTY) {
-            table->key[index] = malloc(strlen(key) + 1);
-            strcpy(table->key[index], key);
-            table->value[index] = malloc(sizeof(float));
-            if (!table->key[index] || !table->value[index]) {
-                free(table->key[index]); free(table->value[index]);
-                fprintf(stderr, "Function: hash_table_insert_float.\n"
-                                "info: Malloc failed!\n"
-                                "errno = %d: %s\n", errno, strerror(errno));
-                return -1;
-            }
-            *(float *)table->value[index] = value;
-            table->state[index] = SLOT_OCCUPIED;
-            table->size++;
-        }
+        fprintf(stderr, "Function: hash_table_insert_float."
+                        "Info: The hash table is already full.");
+        return -3;
     }
-    return 0;
 }
 
-
 int hash_table_insert_double(const char *key, double value, hash_table *table) {
-    check_capacity(table);
-    size_t index = hash_function(key, table->capacity);
-    if (table->state[index] == SLOT_EMPTY) {
-        table->key[index] = malloc(strlen(key) + 1);
-        strcpy(table->key[index], key);
+    if (check_capacity(table)) {
+        fprintf(stderr, "Function: hash_table_insert_double.\n"
+                        "Info: check_capacity error.\n");
+        return -1;
+    }
+    size_t index;
+    find_result result = find_slot(key, table, &index);
+    if (result == SLOT_FOUND) {
+        double *new_value = (double *)malloc(sizeof(double));
+        if (!new_value) {
+            fprintf(stderr, "Function: hash_table_insert_double.\n"
+                            "Info: malloc failed!\n");
+            return -2;
+        }
+        free(table->value[index]);
+        table->value[index] = new_value;
+        *(double *)table->value[index] = value;
+        return 0;
+    }
+    else if (result == SLOT_NOT_FOUND) {
+        table->key[index] = (char *)malloc(strlen(key) + 1);
         table->value[index] = malloc(sizeof(double));
         if (!table->key[index] || !table->value[index]) {
             free(table->key[index]); free(table->value[index]);
             fprintf(stderr, "Function: hash_table_insert_double.\n"
                             "info: Malloc failed!\n"
                             "errno = %d: %s\n", errno, strerror(errno));
-            return -1;
+            return -2;
         }
+        strcpy(table->key[index], key);
         *(double *)table->value[index] = value;
+        if (table->state[index] == SLOT_TOMB) {
+            table->tomb_number--;
+        }
         table->state[index] = SLOT_OCCUPIED;
         table->size++;
-    }
-    else if (table->state[index] == SLOT_OCCUPIED && !strcmp(table->key[index], key)) {
-        *(double *)table->value[index] = value;
+        return 0;
     }
     else {
-        index++;
-        while (table->state[index] != SLOT_EMPTY) {
-            index++;
-        }
-        if (table->state[index] == SLOT_EMPTY) {
-            table->key[index] = malloc(strlen(key) + 1);
-            strcpy(table->key[index], key);
-            table->value[index] = malloc(sizeof(double));
-            if (!table->key[index] || !table->value[index]) {
-                free(table->key[index]); free(table->value[index]);
-                fprintf(stderr, "Function: hash_table_insert_double.\n"
-                                "info: Malloc failed!\n"
-                                "errno = %d: %s\n", errno, strerror(errno));
-                return -1;
-            }
-            *(double *)table->value[index] = value;
-            table->state[index] = SLOT_OCCUPIED;
-            table->size++;
-        }
+        fprintf(stderr, "Function: hash_table_insert_double."
+                        "Info: The hash table is already full.");
+        return -3;
     }
-    return 0;
 }
 
 int hash_table_insert_string(const char *key, char *value, hash_table *table) {
-    check_capacity(table);
-    size_t index = hash_function(key, table->capacity);
-    if (table->state[index] == SLOT_EMPTY) {
-        table->key[index] = malloc(strlen(key) + 1);
-        strcpy(table->key[index], key);
-        table->value[index] = malloc(sizeof(char*));
+    if (check_capacity(table)) {
+        fprintf(stderr, "Function: hash_table_insert_string.\n"
+                        "Info: check_capacity error.\n");
+        return -1;
+    }
+    size_t index;
+    find_result result = find_slot(key, table, &index);
+    if (result == SLOT_FOUND) {
+        char **new_value = (char **)malloc(sizeof(char *));
+        if (!new_value) {
+            fprintf(stderr, "Function: hash_table_insert_string.\n"
+                            "Info: malloc failed!\n");
+            return -2;
+        }
+        free(table->value[index]);
+        table->value[index] = new_value;
+        *(char **)table->value[index] = value;
+        return 0;
+    }
+    else if (result == SLOT_NOT_FOUND) {
+        table->key[index] = (char *)malloc(strlen(key) + 1);
+        table->value[index] = malloc(sizeof(char *));
         if (!table->key[index] || !table->value[index]) {
             free(table->key[index]); free(table->value[index]);
             fprintf(stderr, "Function: hash_table_insert_string.\n"
                             "info: Malloc failed!\n"
                             "errno = %d: %s\n", errno, strerror(errno));
-            return -1;
+            return -2;
         }
+        strcpy(table->key[index], key);
         *(char **)table->value[index] = value;
+        if (table->state[index] == SLOT_TOMB) {
+            table->tomb_number--;
+        }
         table->state[index] = SLOT_OCCUPIED;
         table->size++;
-    }
-    else if (table->state[index] == SLOT_OCCUPIED && !strcmp(table->key[index], key)) {
-        *(char **)table->value[index] = value;
+        return 0;
     }
     else {
-        index++;
-        while (table->state[index] != SLOT_EMPTY) {
-            index++;
-        }
-        if (table->state[index] == SLOT_EMPTY) {
-            table->key[index] = malloc(strlen(key) + 1);
-            strcpy(table->key[index], key);
-            table->value[index] = malloc(sizeof(char*));
-            if (!table->key[index] || !table->value[index]) {
-                free(table->key[index]); free(table->value[index]);
-                fprintf(stderr, "Function: hash_table_insert_string.\n"
-                                "info: Malloc failed!\n"
-                                "errno = %d: %s\n", errno, strerror(errno));
-                return -1;
-            }
-            *(char **)table->value[index] = value;
-            table->state[index] = SLOT_OCCUPIED;
-            table->size++;
-        }
+        fprintf(stderr, "Function: hash_table_insert_string."
+                        "Info: The hash table is already full.");
+        return -3;
     }
-    return 0;
 }
 
 static size_t hash_function(const char *key, size_t capacity) {
@@ -366,10 +379,11 @@ static size_t hash_function(const char *key, size_t capacity) {
 static int check_capacity(hash_table *table) {
     if ((float)(table->size + table->tomb_number) / table->capacity > LOAD_FACTOR) {
         size_t old_capacity = table->capacity;
+        size_t new_capacity = table->capacity * 2;
 
-        char **key_ptr = malloc(sizeof(char*) * table->capacity);
-        void **value_ptr = malloc(sizeof(void*) * table->capacity);
-        slot_state *state_ptr = calloc(table->capacity, sizeof(slot_state));
+        char **key_ptr = (char **)calloc(new_capacity, sizeof(char *));
+        void **value_ptr = (void **)calloc(new_capacity, sizeof(void *));
+        slot_state *state_ptr = (slot_state *)calloc(new_capacity, sizeof(slot_state));
 
         if (!key_ptr || !value_ptr || !state_ptr) {
             free(key_ptr); free(value_ptr); free(state_ptr);
@@ -380,89 +394,111 @@ static int check_capacity(hash_table *table) {
         }
 
         for (size_t i = 0; i < old_capacity; i++) {
-            if (table->state[i] == SLOT_EMPTY || table->state[i] == SLOT_TOMB) {
-                continue;
-            }
+            if (table->state[i] != SLOT_OCCUPIED) continue;
             size_t index;
 
-            index = hash_function(table->key[i], table->capacity);
-            key_ptr[index] = (char*)malloc(sizeof(char) * (strlen(table->key[i]) + 1));
-
-            if (!key_ptr[index]) {
-                free(key_ptr[index]);
-                fprintf(stderr, "Function: check_capacity.\n"
-                                "info: Malloc failed!\n"
-                                "errno = %d: %s\n", errno, strerror(errno));
-                return -2;
-            }
-
-            strcpy(key_ptr[index], table->key[i]);
+            index = hash_function(table->key[i], new_capacity);
+            while(state_ptr[index] == SLOT_OCCUPIED) index = (index + 1) % new_capacity;
+            key_ptr[index] = table->key[i];
             value_ptr[index] = table->value[i];
-            state_ptr[index] = table->state[i];
-
-            free(table->key[i]);
-            free(table->value[i]);
+            state_ptr[index] = SLOT_OCCUPIED;
         }
-
-        table->capacity *= 2;
-        table->tomb_number = 0;
 
         free(table->key);
         free(table->value);
         free(table->state);
+
+        table->capacity = new_capacity;
+        table->tomb_number = 0;
+        table->key = key_ptr;
+        table->value = value_ptr;
+        table->state = state_ptr;
     }
     return 0;
 }
 
-int *hash_table_get_int(const char *key, hash_table table) {
-    size_t index = hash_function(key, table.capacity);
-    return table.value[index];
-}
-
-long *hash_table_get_long(const char *key, hash_table table) {
-    size_t index = hash_function(key, table.capacity);
-    return table.value[index];
-}
-
-float *hash_table_get_float(const char *key, hash_table table) {
-    size_t index = hash_function(key, table.capacity);
-    return table.value[index];
-}
-
-double *hash_table_get_double(const char *key, hash_table table) {
-    size_t index = hash_function(key, table.capacity);
-    return table.value[index];
-}
-
-char **hash_table_get_string(const char *key, hash_table table) {
-    size_t index = hash_function(key, table.capacity);
-    return table.value[index];
-}
-
-int hash_table_contain(char *key, hash_table table) {
-    size_t index= hash_function(key, table.capacity);
-    if (!strcmp(key, table.key[index])) {
-        return 1;
+int *hash_table_get_int(const char *key, const hash_table *table) {
+    size_t index;
+    if (find_slot(key, table, &index) == SLOT_FOUND) {
+        return (int*)table->value[index];
     }
     else {
-        return 0;
+        return NULL;
     }
 }
 
-int hash_table_size(hash_table table) {
-    return table.size;
+long *hash_table_get_long(const char *key, const hash_table *table) {
+    size_t index;
+    if (find_slot(key, table, &index) == SLOT_FOUND) {
+        return (long*)table->value[index];
+    }
+    else {
+        return NULL;
+    }
 }
 
-int hash_table_delete(char *key, hash_table *table) {
-    size_t index = hash_function(key, table->capacity);
-    free(table->key[index]);
-    free(table->value[index]);
-    table->size--;
-    table->state[index] = SLOT_TOMB;
+float *hash_table_get_float(const char *key, const hash_table *table) {
+    size_t index;
+    if (find_slot(key, table, &index) == SLOT_FOUND) {
+        return (float*)table->value[index];
+    }
+    else {
+        return NULL;
+    }
+}
+
+double *hash_table_get_double(const char *key, const hash_table *table) {
+    size_t index;
+    if (find_slot(key, table, &index) == SLOT_FOUND) {
+        return (double*)table->value[index];
+    }
+    else {
+        return NULL;
+    }
+}
+
+char **hash_table_get_string(const char *key, const hash_table *table) {
+    size_t index;
+    if (find_slot(key, table, &index) == SLOT_FOUND) {
+        return (char**)table->value[index];
+    }
+    else {
+        return NULL;
+    }
+}
+
+int hash_table_contain(const char *key, const hash_table *table) {
+    size_t index;
+    if (find_slot(key, table, &index) == SLOT_FOUND) {
+        return 1;
+    }
     return 0;
 }
+
+size_t hash_table_size(const hash_table *table) {
+    return table->size;
+}
+
+int hash_table_delete(const char *key, hash_table *table) {
+    size_t index;
+    if (find_slot(key, table, &index) == SLOT_FOUND) {
+        free(table->key[index]);
+        free(table->value[index]);
+        table->key[index] = NULL;
+        table->value[index] = NULL;
+        table->size--;
+        table->state[index] = SLOT_TOMB;
+        table->tomb_number++;
+        return 0;
+    }
+    else {
+        fprintf(stderr, "Function: hash_table_delete.\n"
+                        "Can't delete a key does't exist!\n");
+        return -1;
+    }
+}
 int hash_table_free(hash_table *table) {
-    for (int i = 0; i < table->capacity; i++) {
+    for (size_t i = 0; i < table->capacity; i++) {
         free(table->key[i]);
         free(table->value[i]);
     }
@@ -470,6 +506,44 @@ int hash_table_free(hash_table *table) {
     free(table->key);
     free(table->value);
     return 0;
+}
+
+// INTRO: This function tries to find an available slot and return the find result.
+static find_result find_slot(const char *key, const hash_table *table, size_t *index) {
+    size_t first_tomb;
+    size_t capacity = table->capacity;
+    size_t start = hash_function(key, capacity);
+    int encounter_first_tomb = 0;
+    for (size_t step = 0; step < capacity; step++) {
+        size_t i = (start + step) % capacity;
+        if (table->state[i] == SLOT_OCCUPIED) {
+            if (!strcmp(table->key[i], key)) {
+                *index = i;
+                return SLOT_FOUND;
+            }
+        }
+        else if (table->state[i] == SLOT_EMPTY) {
+            if (encounter_first_tomb) {
+                *index = first_tomb;
+                return SLOT_NOT_FOUND;
+            }
+            else {
+                *index = i;
+                return SLOT_NOT_FOUND;
+            }
+        }
+        else {
+            if (!encounter_first_tomb) {
+                first_tomb = i;
+                encounter_first_tomb = 1;
+            }
+        }
+    }
+    if (encounter_first_tomb) {
+        *index = first_tomb;
+        return SLOT_NOT_FOUND;
+    }
+    return SLOT_FULL;
 }
 #endif
 
