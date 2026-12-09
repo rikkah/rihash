@@ -25,20 +25,21 @@ In exactly one `.c` file:
 
 ```c
 #define HASH_TABLE_IMPLEMENTATION
-#include "hash_table.h"
+#include "rihash.h"
 ```
 
 In other files, just include the header:
 
 ```c
-#include "hash_table.h"
+#include "rihash.h"
 ```
 
 Example:
 
 ```c
 #include <stdio.h>
-#include "hash_table.h"
+#define HASH_TABLE_IMPLEMENTATION
+#include "rihash.h"
 
 int main(void) {
     hash_table table;
@@ -94,4 +95,3 @@ If you add tests, run them under AddressSanitizer and UndefinedBehaviorSanitizer
 ## License
 
 MIT. See `LICENSE`.
-```
